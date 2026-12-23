@@ -23,6 +23,8 @@ from .catalogue import (
     charger_produits,
     charger_regles,
     classer,
+    neutraliser_formule,
+    retablir_texte,
 )
 from .parser import Facture, Ligne, lire_dossier, nettoyer_nombre
 
@@ -154,7 +156,7 @@ def _lignes_arbitrage(chemin: Path) -> list[tuple[int, list[str]]]:
             premier = champs[0].strip()
             if premier.startswith("#") or premier == "ref":
                 continue
-            lignes.append((numero, champs))
+            lignes.append((numero, [retablir_texte(champ) for champ in champs]))
     return lignes
 
 
@@ -489,6 +491,14 @@ def construire(
     )
 
 
+def _proteger(champs: list[str]) -> list[object]:
+    """Neutralise les cellules de texte. Les nombres gardent leur signe."""
+    return [
+        champ if nettoyer_nombre(champ) is not None else neutraliser_formule(champ)
+        for champ in champs
+    ]
+
+
 def _ecrire_arbitrage(
     chemin: Path,
     a_arbitrer: dict[str, dict],
@@ -531,6 +541,6 @@ def _ecrire_arbitrage(
             ecrivain.writerow([commentaire])
         ecrivain.writerow(COLONNES_ARBITRAGE)
         for champs in lignes_existantes:
-            ecrivain.writerow(champs + [""] * max(0, 10 - len(champs)))
-        ecrivain.writerows(nouvelles)
+            ecrivain.writerow(_proteger(champs + [""] * max(0, 10 - len(champs))))
+        ecrivain.writerows(_proteger(champs) for champs in nouvelles)
     temporaire.replace(chemin)

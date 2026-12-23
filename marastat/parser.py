@@ -378,7 +378,10 @@ def lire_dossier(
 ) -> tuple[list[Facture], list[tuple[str, str]]]:
     """Retourne (factures lues, erreurs) pour tous les PDF sous `racine`."""
     factures, erreurs = [], []
-    fichiers = sorted(Path(racine).rglob("*.pdf"))
+    # Sous Linux, rglob("*.pdf") ignorerait sans un mot un fichier ".PDF".
+    fichiers = sorted(
+        chemin for chemin in Path(racine).rglob("*") if chemin.suffix.lower() == ".pdf"
+    )
     total = len(fichiers)
     for position, pdf in enumerate(fichiers, start=1):
         try:

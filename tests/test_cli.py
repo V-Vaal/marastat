@@ -1,17 +1,25 @@
 import sqlite3
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from aide import connexion
 
 from marastat.cli import (
     afficher_progression,
     exporter_csv,
+    main,
     message_fin,
     nettoyer,
     neutraliser_formule,
     publier,
 )
 from marastat.etl import SCHEMA
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "outils"))
+
+LIVRABLES = ("rapport.html", "ventes.csv", "ventes.sqlite")
 
 
 def test_barre_de_progression_affiche_compteur_et_pourcentage(capsys) -> None:
@@ -172,3 +180,138 @@ def test_la_base_temporaire_est_renommable_apres_export(tmp_path) -> None:
     ])
     assert (tmp_path / "ventes.sqlite").is_file()
     assert not base_temporaire.exists()
+
+
+def _campagne_precedente(sortie) -> dict[str, str]:
+    """Trois livrables deja publies, reconnaissables a leur contenu."""
+    sortie.mkdir(parents=True, exist_ok=True)
+    contenus = {nom: f"ancien {nom}" for nom in LIVRABLES}
+    for nom, contenu in contenus.items():
+        (sortie / nom).write_text(contenu, encoding="utf-8")
+    return contenus
+
+
+def _contenus(sortie) -> dict[str, str]:
+    return {nom: (sortie / nom).read_text(encoding="utf-8") for nom in LIVRABLES}
+
+
+def _lancer(factures, sortie) -> int:
+    return main([
+        "--factures", str(factures), "--sortie", str(sortie),
+        "--sans-ouverture", "--sans-notification",
+    ])
+
+
+def _verrouiller(monkeypatch, nom: str) -> None:
+    """Imite Windows : un fichier ouvert dans Excel refuse d'etre renomme."""
+    vrai_replace = Path.replace
+
+    def replace(self, cible):
+        if nom in (self.name, Path(cible).name):
+            raise PermissionError(13, "Accès refusé", str(self), None, str(cible))
+        return vrai_replace(self, cible)
+
+    monkeypatch.setattr(Path, "replace", replace)
+
+
+def test_un_dossier_sans_facture_ne_remplace_pas_le_rapport_precedent(
+    tmp_path, capsys
+) -> None:
+    factures = tmp_path / "Factures"
+    factures.mkdir()
+    sortie = tmp_path / "Rapport"
+    avant = _campagne_precedente(sortie)
+
+    assert _lancer(factures, sortie) == 1
+
+    assert _contenus(sortie) == avant
+    assert not list(sortie.glob(".*"))
+    assert "Aucune facture" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("verrouille", ["rapport.html", "ventes.csv", "ventes.sqlite"])
+def test_un_livrable_verrouille_laisse_les_trois_anciens_en_place(
+    tmp_path, monkeypatch, verrouille
+) -> None:
+    avant = _campagne_precedente(tmp_path)
+    couples = []
+    for nom in LIVRABLES:
+        temporaire = tmp_path / f".{nom}.tmp"
+        temporaire.write_text("nouveau", encoding="utf-8")
+        couples.append((temporaire, tmp_path / nom))
+    _verrouiller(monkeypatch, verrouille)
+
+    with pytest.raises(PermissionError):
+        publier(couples)
+
+    assert _contenus(tmp_path) == avant
+
+
+def test_une_premiere_publication_interrompue_ne_laisse_rien_a_moitie(
+    tmp_path, monkeypatch
+) -> None:
+    couples = []
+    for nom in LIVRABLES:
+        temporaire = tmp_path / f".{nom}.tmp"
+        temporaire.write_text("nouveau", encoding="utf-8")
+        couples.append((temporaire, tmp_path / nom))
+    _verrouiller(monkeypatch, LIVRABLES[-1])
+
+    with pytest.raises(PermissionError):
+        publier(couples)
+
+    assert not [nom for nom in LIVRABLES if (tmp_path / nom).exists()]
+
+
+@pytest.mark.parametrize("verrouille", ["ventes.csv", "arbitrage.csv"])
+def test_un_fichier_ouvert_dans_excel_est_nomme_sans_trace_python(
+    tmp_path, monkeypatch, capsys, verrouille
+) -> None:
+    from generer_demo import main as generer
+
+    factures = tmp_path / "Factures"
+    generer(["--sortie", str(factures)])
+    for pdf in sorted(factures.rglob("*.pdf"))[3:]:
+        pdf.unlink()
+    sortie = tmp_path / "Rapport"
+    avant = _campagne_precedente(sortie)
+    _verrouiller(monkeypatch, verrouille)
+
+    assert _lancer(factures, sortie) == 1
+
+    sortie_console = capsys.readouterr().out
+    assert f"Fermez {verrouille}" in sortie_console
+    assert _contenus(sortie) == avant
+    assert not list(sortie.glob(".*"))
+
+
+def test_un_ancien_fichier_non_restaure_n_empeche_pas_les_autres_et_est_signale(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """Un antivirus ou un autre programme peut saisir le nom entre deux gestes."""
+    from generer_demo import main as generer
+
+    factures = tmp_path / "Factures"
+    generer(["--sortie", str(factures)])
+    for pdf in sorted(factures.rglob("*.pdf"))[3:]:
+        pdf.unlink()
+    sortie = tmp_path / "Rapport"
+    avant = _campagne_precedente(sortie)
+    vrai_replace = Path.replace
+
+    def replace(self, cible):
+        if Path(cible).name == "ventes.csv":
+            raise PermissionError(13, "Accès refusé", str(self), None, str(cible))
+        return vrai_replace(self, cible)
+
+    monkeypatch.setattr(Path, "replace", replace)
+
+    assert _lancer(factures, sortie) == 1
+
+    for nom in ("rapport.html", "ventes.sqlite"):
+        assert (sortie / nom).read_text(encoding="utf-8") == avant[nom]
+    ancien = sortie / ".ventes.csv.ancien"
+    assert ancien.read_text(encoding="utf-8") == avant["ventes.csv"]
+    console = capsys.readouterr().out
+    assert ancien.name in console
+    assert "n'a pas ete modifie" not in console

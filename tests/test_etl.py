@@ -6,6 +6,7 @@ from pathlib import Path
 
 from marastat.catalogue import NON_IDENTIFIE, charger_regles
 from marastat.etl import (
+    _ecrire_arbitrage,
     charger_arbitrage,
     classer_ligne,
     nom_client_facture,
@@ -181,3 +182,40 @@ def test_une_annee_de_transition_n_est_pas_isolee() -> None:
 
 def test_une_seule_annee_ne_peut_pas_etre_isolee() -> None:
     assert reperer_dates_invraisemblables(_corpus("2026-01-31"), AUJOURD_HUI) == []
+
+
+def _a_arbitrer(ref: str) -> dict[str, dict]:
+    return {
+        f"{ref}|kg|2.40|2025": {
+            "ref": ref, "unite": "kg", "pu_ht": 2.4, "annee": 2025,
+            "nb": 1, "ht": 24.0, "factures": ["F-1 =Client"],
+        }
+    }
+
+
+def test_l_arbitrage_ne_contient_aucune_formule_venue_d_un_pdf(tmp_path: Path) -> None:
+    chemin = tmp_path / "arbitrage.csv"
+    _ecrire_arbitrage(chemin, _a_arbitrer('=HYPERLINK("http://x")'), [])
+    with chemin.open(encoding="utf-8-sig", newline="") as fichier:
+        cellules = [c for ligne in csv.reader(fichier, delimiter=";") for c in ligne]
+    assert not [c for c in cellules if c.startswith(("=", "+", "@"))]
+
+
+def test_une_decision_sur_une_reference_neutralisee_est_retrouvee(
+    tmp_path: Path,
+) -> None:
+    """L'apostrophe protege le tableur, elle ne doit pas changer la cle."""
+    chemin = tmp_path / "arbitrage.csv"
+    _ecrire_arbitrage(chemin, _a_arbitrer("=Leg"), [])
+    texte = chemin.read_text(encoding="utf-8-sig")
+    assert texte.endswith(";;\n")
+    chemin.write_text(texte[:-3] + ";Poireau;Alliacées\n", encoding="utf-8")
+
+    decisions, erreurs = charger_arbitrage(chemin)
+    assert erreurs == []
+    assert decisions == {"=Leg|kg|2.40|2025": ("Poireau", "Alliacées")}
+
+    # Relancer ne doit ni dupliquer la ligne ni perdre la decision.
+    _ecrire_arbitrage(chemin, _a_arbitrer("=Leg"), [])
+    assert chemin.read_text(encoding="utf-8-sig").count("Leg;kg") == 1
+    assert charger_arbitrage(chemin)[0] == decisions

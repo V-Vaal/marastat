@@ -105,3 +105,11 @@ def test_progression_avance_meme_si_un_pdf_est_illisible(
     assert factures == ["a.pdf"]
     assert erreurs == [("b.pdf", "FactureIllisible: test")]
     assert appels == [(1, 2), (2, 2)]
+
+
+def test_un_pdf_a_l_extension_en_majuscules_est_lu(tmp_path, monkeypatch) -> None:
+    (tmp_path / "a.PDF").touch()
+    (tmp_path / "b.pdf").touch()
+    (tmp_path / "notes.txt").touch()
+    monkeypatch.setattr(parser, "lire_facture", lambda chemin: chemin.name)
+    assert parser.lire_dossier(tmp_path) == (["a.PDF", "b.pdf"], [])

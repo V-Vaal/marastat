@@ -19,27 +19,11 @@ import webbrowser
 from contextlib import closing, suppress
 from pathlib import Path
 
+from .catalogue import neutraliser_formule
 from .etl import Rapport, construire
 from .rapport import ecrire
 
 LARGEUR_BARRE = 28
-
-# Un tableur interprete comme une formule toute cellule commencant par l'un
-# de ces caracteres. Les libelles viennent de PDF tiers : sans neutralisation,
-# une designation commencant par "=" ou "+" s'executerait a l'ouverture du
-# fichier dans Excel ou LibreOffice.
-AMORCES_FORMULE = ("=", "+", "-", "@", "\t", "\r")
-
-
-def neutraliser_formule(valeur: object) -> object:
-    """Prefixe d'une apostrophe toute chaine qu'un tableur executerait.
-
-    Les nombres ne sont jamais touches : ils sont ecrits par sqlite comme des
-    int/float, et un signe "-" y est un signe, pas une amorce de formule.
-    """
-    if isinstance(valeur, str) and valeur.startswith(AMORCES_FORMULE):
-        return "'" + valeur
-    return valeur
 
 
 def afficher_progression(position: int, total: int) -> None:
@@ -74,7 +58,7 @@ def sous_windows() -> bool:
     """Isole le test de plateforme derriere une fonction.
 
     Comparer ``sys.platform`` directement fait deduire au verificateur de types
-    que tout le corps de ``notifier_fin`` est mort quand il analyse sous Linux,
+    que tout le corps de ``notifier`` est mort quand il analyse sous Linux,
     et l'inverse sous Windows : impossible de satisfaire les deux a la fois
     avec une annotation locale. Le passer par un appel supprime la deduction
     sans rien changer au comportement.
@@ -82,8 +66,8 @@ def sous_windows() -> bool:
     return sys.platform == "win32"
 
 
-def notifier_fin(contexte: Rapport, ouverture_prevue: bool = True) -> None:
-    """Affiche une confirmation Windows sans ajouter de dépendance externe."""
+def notifier(message: str) -> None:
+    """Affiche un message Windows sans ajouter de dépendance externe."""
     if not sous_windows():
         return
     try:
@@ -95,7 +79,7 @@ def notifier_fin(contexte: Rapport, ouverture_prevue: bool = True) -> None:
         utilisateur = charger_dll("user32", use_last_error=True)
         utilisateur.MessageBoxW(
             None,
-            message_fin(contexte, ouverture_prevue),
+            message,
             "Marastat",
             0x40,
         )
@@ -150,14 +134,42 @@ def exporter_csv(base: Path, destination: Path, publier: bool = True) -> Path:
 
 
 def publier(couples: list[tuple[Path, Path]]) -> None:
-    """Met en place les fichiers produits, une fois qu'ils existent tous.
+    """Met en place tous les fichiers produits, ou aucun.
 
-    Chaque renommage est atomique sur un meme systeme de fichiers ; les faire
-    a la suite, apres que tout a ete calcule, evite le seul etat vraiment
-    genant : un rapport a jour a cote d'une base perimee, ou l'inverse.
+    Les anciens fichiers sont d'abord mis de cote. Sous Windows, un fichier
+    ouvert dans Excel refuse d'etre renomme : l'echec survient alors avant que
+    quoi que ce soit ait change, et les anciens reprennent leur place. Sans
+    cela, un rapport a jour pourrait cotoyer une base perimee.
+
+    Seule une coupure brutale entre deux renommages echappe a ce mecanisme.
+    Les anciens fichiers restent alors a cote, suffixes ``.ancien``.
     """
-    for temporaire, definitif in couples:
-        temporaire.replace(definitif)
+    mis_de_cote: list[tuple[Path, Path]] = []
+    en_place: list[Path] = []
+    try:
+        for _, definitif in couples:
+            if definitif.exists():
+                ancien = definitif.with_name(f".{definitif.name}.ancien")
+                definitif.replace(ancien)
+                mis_de_cote.append((ancien, definitif))
+        for temporaire, definitif in couples:
+            temporaire.replace(definitif)
+            en_place.append(definitif)
+    except OSError:
+        nettoyer(en_place)
+        for ancien, definitif in mis_de_cote:
+            # Un ancien fichier qui resiste ne doit pas priver les autres de
+            # leur restauration. Il reste a cote et renoncer() le signale.
+            with suppress(OSError):
+                ancien.replace(definitif)
+        raise
+    nettoyer([ancien for ancien, _ in mis_de_cote])
+
+
+def fichier_verrouille(erreur: PermissionError) -> str:
+    """Nom du fichier visible par l'utilisateur, jamais celui d'un temporaire."""
+    noms = [Path(f).name for f in (erreur.filename, erreur.filename2) if f]
+    return next((nom for nom in noms if not nom.startswith(".")), "le fichier ouvert")
 
 
 def nettoyer(temporaires: list[Path]) -> None:
@@ -289,6 +301,33 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     args.sortie.mkdir(parents=True, exist_ok=True)
+    try:
+        return produire(args)
+    except PermissionError as exc:
+        nettoyer(list(args.sortie.glob(".*.tmp")))
+        return renoncer(
+            f"Fermez {fichier_verrouille(exc)} s'il est ouvert dans Excel, "
+            "puis relancez.",
+            args,
+        )
+
+
+def renoncer(motif: str, args: argparse.Namespace) -> int:
+    """Explique l'arret, a l'ecran et en fenetre pour qui a double-clique."""
+    restes = ", ".join(sorted(p.name for p in args.sortie.glob(".*.ancien")))
+    message = f"{motif}\n" + (
+        f"Version precedente conservee sous le nom {restes}."
+        if restes
+        else "Le rapport precedent n'a pas ete modifie."
+    )
+    print(f"\n{message}")
+    if not args.sans_notification:
+        notifier(message)
+    return 1
+
+
+def produire(args: argparse.Namespace) -> int:
+    """Lit les factures puis publie les livrables, ou renonce sans y toucher."""
     arbitrage = args.sortie / "arbitrage.csv"
 
     print("Lecture des factures...")
@@ -302,13 +341,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     raconter(contexte, arbitrage)
 
+    if not contexte.factures_integrees:
+        nettoyer([contexte.base_temporaire])
+        return renoncer(f"Aucune facture exploitable dans {args.factures}.", args)
+
     page, base, export = produire_et_publier(contexte, args.sortie)
     print(f"\nRapport   : {page}")
     print(f"Base      : {base}")
     print(f"Export    : {export}")
 
     if not args.sans_notification:
-        notifier_fin(contexte, ouverture_prevue=not args.sans_ouverture)
+        notifier(message_fin(contexte, ouverture_prevue=not args.sans_ouverture))
     if not args.sans_ouverture:
         webbrowser.open(page.resolve().as_uri())
     return 0

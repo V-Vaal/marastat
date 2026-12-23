@@ -25,6 +25,30 @@ FICHIER_REGLES = DOSSIER / "regles_legumes.csv"
 
 NON_IDENTIFIE = "Non identifié"
 
+# Un tableur interprete comme une formule toute cellule commencant par l'un
+# de ces caracteres. Les libelles viennent de PDF tiers : sans neutralisation,
+# une designation commencant par "=" ou "+" s'executerait a l'ouverture du
+# fichier dans Excel ou LibreOffice.
+AMORCES_FORMULE = ("=", "+", "-", "@", "\t", "\r")
+
+
+def neutraliser_formule(valeur: object) -> object:
+    """Prefixe d'une apostrophe toute chaine qu'un tableur executerait.
+
+    Les nombres ne sont jamais touches : ils sont ecrits par sqlite comme des
+    int/float, et un signe "-" y est un signe, pas une amorce de formule.
+    """
+    if isinstance(valeur, str) and valeur.startswith(AMORCES_FORMULE):
+        return "'" + valeur
+    return valeur
+
+
+def retablir_texte(valeur: str) -> str:
+    """Retire l'apostrophe posee par ``neutraliser_formule``, et elle seule."""
+    if valeur.startswith("'") and valeur[1:].startswith(AMORCES_FORMULE):
+        return valeur[1:]
+    return valeur
+
 
 def _lire_csv_logiciel(
     chemin: Path, colonnes_attendues: set[str]
