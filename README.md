@@ -4,7 +4,7 @@
 
 [![ci](https://github.com/V-Vaal/marastat/actions/workflows/ci.yml/badge.svg)](https://github.com/V-Vaal/marastat/actions/workflows/ci.yml)
 [![licence MIT](https://img.shields.io/badge/licence-MIT-informational)](LICENSE)
-[![python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)](pyproject.toml)
+[![python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)](pyproject.toml)
 
 **[→ Voir un rapport de démonstration](https://v-vaal.github.io/marastat/exemples/rapport-demo.html)**
 (données fictives, fichier unique, hors ligne)
@@ -132,7 +132,7 @@ Ces cinq propriétés sont testées, pas seulement affirmées. Le fichier
 chaîne complète, des PDF au rapport.
 
 **Une facture n'est comptée que si elle se réconcilie.** La somme de ses
-lignes doit retomber au centime sur le « Total HT » imprimé en bas du
+lignes doit retomber, à un centime près, sur le « Total HT » imprimé en bas du
 document, remises comprises. Sinon elle est écartée et signalée par son nom de
 fichier. Mieux vaut une facture manquante et visible qu'un chiffre faux noyé
 dans un total. En production, sur 198 factures de 2024 à 2026, les 198
@@ -144,10 +144,13 @@ une seule est retenue, l'autre est signalée. Contenus contradictoires : les
 deux sont écartées, parce qu'aucune règle automatique ne permet de savoir
 laquelle fait foi.
 
-**La publication est atomique.** La base, le rapport et l'export sont écrits
-dans des fichiers temporaires, puis mis en place ensemble une fois les trois
-produits. Une interruption laisse la campagne précédente entière et cohérente.
-Il n'existe pas d'état où un rapport à jour côtoie une base périmée.
+**Les trois fichiers sont publiés ensemble, ou pas du tout.** La base, le
+rapport et l'export sont écrits dans des fichiers temporaires, puis mis en place
+une fois les trois produits. Si l'un des anciens est ouvert dans Excel, Windows
+refuse de le remplacer : l'outil remet alors tout en l'état et nomme le fichier à
+fermer. Un dossier sans facture exploitable ne remplace rien non plus. Seule une
+coupure brutale entre deux renommages échappe à ce mécanisme, et les anciens
+fichiers restent alors à côté, suffixés `.ancien`.
 
 **Une date invraisemblable est signalée, jamais corrigée.** Une facture datée
 du futur est signalée sans condition. Une année aberrante l'est quand elle est
@@ -172,6 +175,11 @@ pour que la protection soit vérifiée à chaque exécution.
 
 ## Limites, à connaître avant d'utiliser les chiffres
 
+**Les avoirs ne sont pas lus.** Une note de crédit n'a ni l'en-tête ni le total
+positif que l'outil attend. Le fichier est signalé comme illisible, il n'est
+jamais compté à tort, mais le chiffre d'affaires reste alors trop haut du
+montant de l'avoir.
+
 **Aucune marge.** Les factures ne portent aucun prix d'achat ni coût de
 production. L'outil mesure ce qui a été vendu et facturé, pas ce qui a été
 gagné.
@@ -180,7 +188,7 @@ gagné.
 ligne à ligne, lui, se fait en `Decimal` avec l'arrondi commercial : c'est là
 que se joue la fidélité au document imprimé. Mais le stockage, les sommes et
 SQLite travaillent en virgule flottante, et la réconciliation tolère un écart
-de deux centimes. C'est un choix assumé pour un outil qui **mesure** des
+d'un centime sur le total. C'est un choix assumé pour un outil qui **mesure** des
 ventes. Ce n'en serait pas un pour produire une pièce comptable, et Marastat
 n'a pas cette prétention.
 
@@ -251,9 +259,10 @@ l'auteur, invérifiable de l'extérieur.
 | `marastat/etl.py` | Contrôles, arbitrage, écriture de la base SQLite. |
 | `marastat/rapport.py` | Agrégats et injection dans le gabarit. |
 | `marastat/gabarit.html` | Le rapport : mise en page, graphiques SVG, tableaux. |
-| `marastat/cli.py` | Ligne de commande, export, publication atomique. |
+| `marastat/cli.py` | Ligne de commande, export, publication groupée. |
 | `marastat/regles_legumes.csv` | Le seul fichier à éditer pour ajouter un produit. |
 | `outils/generer_demo.py` | Fabrique le jeu de factures fictives. |
+| `outils/lanceur.py` | Point d'entrée de l'exécutable Windows. |
 | `outils/controle.py` | Rejoue la chaîne de vérification en local. |
 | `outils/verifier.py` | Aide au développement : comparaison avec `pdftotext`. |
 | `tests/aide.py` | Utilitaires de test, importés sans préfixe (voir plus bas). |
@@ -276,6 +285,15 @@ exécutable autonome avec PyInstaller : le dossier ne contient plus qu'un
 `.exe` et un dossier `Factures`, et un double-clic produit puis ouvre le
 rapport.
 
+```bash
+python -m pip install -e ".[exe]"
+python -m PyInstaller --onefile --name marastat --collect-data marastat outils/lanceur.py
+```
+
+La CI construit cet exécutable sous Windows à chaque modification, le lance sur
+le jeu fictif et vérifie qu'il produit les mêmes chiffres que le code source. Il
+se télécharge dans les artefacts du build.
+
 ## Développement
 
 ```bash
@@ -297,7 +315,7 @@ versionnés. Et les tests s'importent entre eux sans préfixe
 pytest ; [`tests/aide.py`](tests/aide.py) explique pourquoi et ce que cela
 implique.
 
-La CI, elle, couvre Linux **et Windows**, en Python 3.10 et 3.12, et publie le
+La CI, elle, couvre Linux **et Windows**, en Python 3.11 et 3.14, et publie le
 rapport produit en artefact de build. La distinction compte : certaines fautes
 ne se voient que d'un côté. Un fichier SQLite laissé ouvert se renomme sans
 histoire sous Linux et échoue sous Windows, alors que l'outil publie justement
