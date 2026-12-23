@@ -8,7 +8,7 @@ dans un dossier temporaire. À lancer avant de pousser : l'essentiel des
 échecs de CI se voit ici, en une dizaine de secondes.
 
 Une limite à connaître : ce script ne teste qu'un interpréteur et qu'un
-système. La CI, elle, couvre Linux et Windows en Python 3.10 et 3.12, et
+système. La CI, elle, couvre Linux et Windows en Python 3.11 et 3.14, et
 c'est là que se révèlent les fautes propres à un système de fichiers, comme
 un fichier laissé ouvert qu'on essaie de renommer. Passer ici ne dispense
 donc pas de regarder la CI, mais évite d'y aller pour rien.

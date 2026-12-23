@@ -8,7 +8,7 @@ pytest ajoute le dossier du fichier de test à `sys.path` avant de l'importer
 Sa contrepartie, à connaître avant de toucher à la configuration : ce mécanisme
 disparaît avec `--import-mode=importlib`, où il faudrait alors faire de `tests/`
 un paquet. Rien ne l'impose aujourd'hui, et le faire pour la forme casserait un
-montage qui fonctionne sur les quatre versions de Python couvertes.
+montage qui fonctionne sur toutes les versions de Python couvertes.
 """
 
 from __future__ import annotations
